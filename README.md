@@ -18,7 +18,11 @@ JSON-LD ([schema.org `Organization`](https://schema.org/Organization)), stored i
     "@type": "Place",
     "name": "Head office",
     "address": { "@type": "PostalAddress", "addressLocality": "Paris", "addressCountry": "FR" }
-  }
+  },
+  "areaServed": [
+    { "@type": "GeoShape", "addressCountry": "FR" },
+    { "@type": "GeoShape", "addressCountry": "BE" }
+  ]
 }
 ```
 
@@ -29,6 +33,8 @@ JSON-LD ([schema.org `Organization`](https://schema.org/Organization)), stored i
   DUNS (`0060`) must be 9 digits.
 - `name` (required), `legalName`, `logo` (absolute http(s) URL).
 - `location`: text, `PostalAddress` or `Place` (with `name` and/or an `address` given as text or `PostalAddress`).
+- `areaServed`: the countries where the organization is active, a non-empty array of `GeoShape`
+  with an ISO 3166-1 alpha-2 `addressCountry` (two uppercase letters), kept in order.
 - `@id` is assigned by the server: `<IMS_PUBLIC_BASE_URL>/organizations/<id>`, where `id` is a
   UUID generated when the organization is registered. It is returned in the `Location` header and
   the body of the registration response, and never changes.
@@ -140,7 +146,7 @@ A variable set to an empty value is rejected: unset it instead.
 
 - `urn:identity-metadata-service:system` graph: registered organizations and their trusted issuers.
 - One named graph per organization, named by its `@id`, holding its schema.org triples
-  (`<@id>#location` / `<@id>#address` for nested nodes). Updates replace the graph atomically.
+  (`<@id>#location` / `<@id>#address` / `<@id>#areaServed-<n>` for nested nodes). Updates replace the graph atomically.
 
 ## Docker
 
