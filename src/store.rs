@@ -23,7 +23,7 @@ use identity_metadata_commons::{PartyId, TrustedIssuer, ValidationMethod};
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
-  Address, Location, Organization, Place, PlaceType, PostalAddress, PostalAddressType,
+  Address, GeoShape, Location, Organization, Place, PlaceType, PostalAddress, PostalAddressType,
 };
 
 mod vocab {
@@ -56,12 +56,15 @@ mod vocab {
         ORGANIZATION = "Organization",
         PLACE = "Place",
         POSTAL_ADDRESS = "PostalAddress",
+        GEO_SHAPE = "GeoShape",
         NAME = "name",
         LEGAL_NAME = "legalName",
         IDENTIFIER = "identifier",
         LOGO = "logo",
         LOCATION = "location",
         ADDRESS = "address",
+        AREA_SERVED = "areaServed",
+        ADDRESS_COUNTRY = "addressCountry",
     );
     pub const NS: &str = "http://schema.org/";
   }
@@ -532,6 +535,12 @@ fn organization_quads(node: &NamedNode, org: &Organization) -> Vec<Quad> {
       }
     }
   }
+  for (index, shape) in org.area_served.iter().flatten().enumerate() {
+    let area = child(&format!("areaServed-{index}"));
+    add(node, schema::AREA_SERVED, area.clone().into());
+    add(&area, rdf::TYPE, schema::GEO_SHAPE.into());
+    add(&area, schema::ADDRESS_COUNTRY, text(&shape.address_country));
+  }
   quads
 }
 
@@ -592,6 +601,15 @@ impl Graph {
       Some(TermRef::NamedNode(n)) => Some(Location::PostalAddress(self.postal_address(n.as_str()))),
       Some(_) => return None,
     };
+    let area_served: Vec<GeoShape> = (0..)
+      .map(|index| format!("{iri}#areaServed-{index}"))
+      .take_while(|area| self.has_type(area, schema::GEO_SHAPE))
+      .map(|area| {
+        self
+          .literal(&area, schema::ADDRESS_COUNTRY)
+          .map(GeoShape::country)
+      })
+      .collect::<Option<_>>()?;
     Some(Organization {
       identifier: self.literal(iri, schema::IDENTIFIER)?.parse().ok()?,
       name: self.literal(iri, schema::NAME)?,
@@ -601,6 +619,7 @@ impl Graph {
         TermRef::NamedNode(n) => Url::parse(n.as_str()).ok(),
         _ => None,
       }),
+      area_served: (!area_served.is_empty()).then_some(area_served),
     })
   }
 

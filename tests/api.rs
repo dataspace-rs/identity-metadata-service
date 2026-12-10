@@ -277,7 +277,11 @@ fn organization_with_id(identifier: &str, name: &str) -> Value {
               "addressLocality": "Paris",
               "addressCountry": "FR"
           }
-      }
+      },
+      "areaServed": [
+          {"@type": "GeoShape", "addressCountry": "CH"},
+          {"@type": "GeoShape", "addressCountry": "BE"}
+      ]
   })
 }
 

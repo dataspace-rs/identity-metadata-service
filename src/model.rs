@@ -7,8 +7,8 @@ use url::Url;
 use crate::error::AppError;
 
 pub use identity_metadata_commons::{
-  Address, Location, OrganizationDocument, OrganizationGraph, OrganizationType, Place, PlaceType,
-  PostalAddress, PostalAddressType, SCHEMA_ORG_CONTEXT,
+  Address, GeoShape, GeoShapeType, Location, OrganizationDocument, OrganizationGraph,
+  OrganizationType, Place, PlaceType, PostalAddress, PostalAddressType, SCHEMA_ORG_CONTEXT,
 };
 
 /// JSON-LD contexts accepted on input; they all map terms to the schema.org vocabulary.
@@ -27,6 +27,7 @@ pub struct Organization {
   pub legal_name: Option<String>,
   pub location: Option<Location>,
   pub logo: Option<Url>,
+  pub area_served: Option<Vec<GeoShape>>,
 }
 
 impl Organization {
@@ -40,6 +41,7 @@ impl Organization {
       legal_name: self.legal_name,
       location: self.location,
       logo: self.logo.map(String::from),
+      area_served: self.area_served,
     }
   }
 }
@@ -79,6 +81,7 @@ impl TryFrom<OrganizationDocument> for Organization {
       })
       .transpose()?;
     let location = doc.location.map(validate_location).transpose()?;
+    let area_served = doc.area_served.map(validate_area_served).transpose()?;
 
     Ok(Self {
       identifier,
@@ -86,6 +89,7 @@ impl TryFrom<OrganizationDocument> for Organization {
       legal_name,
       location,
       logo,
+      area_served,
     })
   }
 }
@@ -150,6 +154,23 @@ fn validate_location(location: Location) -> Result<Location, AppError> {
   })
 }
 
+fn validate_area_served(area_served: Vec<GeoShape>) -> Result<Vec<GeoShape>, AppError> {
+  if area_served.is_empty() {
+    return Err(AppError::Unprocessable(
+      "`areaServed` must not be empty".into(),
+    ));
+  }
+  for shape in &area_served {
+    let code = &shape.address_country;
+    if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+      return Err(AppError::Unprocessable(
+        "`areaServed.addressCountry` must be an ISO 3166-1 alpha-2 code".into(),
+      ));
+    }
+  }
+  Ok(area_served)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -174,11 +195,19 @@ mod tests {
                 "@type": "Place",
                 "name": "HQ",
                 "address": {"@type": "PostalAddress", "addressLocality": "Paris", "addressCountry": "FR"}
-            }
+            },
+            "areaServed": [
+                {"@type": "GeoShape", "addressCountry": "CH"},
+                {"@type": "GeoShape", "addressCountry": "BE"}
+            ]
         }))
         .unwrap();
     assert_eq!(org.name, "ACME");
     assert!(matches!(org.location, Some(Location::Place(_))));
+    assert_eq!(
+      org.area_served,
+      Some(vec![GeoShape::country("CH"), GeoShape::country("BE")])
+    );
   }
 
   #[test]
@@ -203,5 +232,25 @@ mod tests {
     assert!(parse(with("unknown", json!("x"))).is_err());
     assert!(parse(with("location", json!({"@type": "Place"}))).is_err());
     assert!(parse(with("location", json!({"@type": "City", "name": "Paris"}))).is_err());
+    let area = |country: Value| json!([{"@type": "GeoShape", "addressCountry": country}]);
+    assert!(parse(with("areaServed", area(json!("CH")))).is_ok());
+    assert!(parse(with("areaServed", json!([]))).is_err());
+    assert!(parse(with("areaServed", area(json!("ch")))).is_err());
+    assert!(parse(with("areaServed", area(json!("CHE")))).is_err());
+    assert!(parse(with("areaServed", area(json!("É1")))).is_err());
+    assert!(
+      parse(with(
+        "areaServed",
+        json!({"@type": "GeoShape", "addressCountry": "CH"})
+      ))
+      .is_err()
+    );
+    assert!(
+      parse(with(
+        "areaServed",
+        json!([{"@type": "Place", "addressCountry": "CH"}])
+      ))
+      .is_err()
+    );
   }
 }
