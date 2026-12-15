@@ -1,6 +1,6 @@
 //! JSON-LD representation of the identity metadata, based on schema.org `Organization`.
 
-use identity_metadata_commons::PartyId;
+use identity_metadata_commons::{GeoShape, PartyId};
 use serde_json::Value;
 use url::Url;
 
@@ -22,11 +22,12 @@ const ACCEPTED_CONTEXTS: &[&str] = &[
 /// Validated identity metadata of an organization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Organization {
-  pub identifier: PartyId,
+  pub identifiers: Vec<PartyId>,
   pub name: String,
   pub legal_name: Option<String>,
   pub location: Option<Location>,
   pub logo: Option<Url>,
+  pub area_served: Vec<GeoShape>,
 }
 
 impl Organization {
@@ -35,11 +36,12 @@ impl Organization {
       context: Some(Value::String(SCHEMA_ORG_CONTEXT.to_owned())),
       id: Some(id),
       kind: OrganizationType::Organization,
-      identifier: self.identifier.to_string(),
+      identifiers: self.identifiers,
       name: self.name,
       legal_name: self.legal_name,
       location: self.location,
       logo: self.logo.map(String::from),
+      area_served: self.area_served,
     }
   }
 }
@@ -60,15 +62,15 @@ impl TryFrom<OrganizationDocument> for Organization {
         "`@context` must be \"{SCHEMA_ORG_CONTEXT}\""
       )));
     }
-    let identifier: PartyId = doc
-      .identifier
-      .parse()
-      .map_err(|e| invalid(format!("`identifier`: {e}")))?;
+
+    let identifiers: Vec<PartyId> = doc.identifiers;
+
     let name = non_blank("name", doc.name)?;
     let legal_name = doc
       .legal_name
       .map(|v| non_blank("legalName", v))
       .transpose()?;
+
     let logo = doc
       .logo
       .map(|logo| {
@@ -78,14 +80,18 @@ impl TryFrom<OrganizationDocument> for Organization {
           .ok_or_else(|| invalid("`logo` must be an absolute http(s) URL".into()))
       })
       .transpose()?;
+
     let location = doc.location.map(validate_location).transpose()?;
 
+    let area_served = doc.area_served;
+
     Ok(Self {
-      identifier,
+      identifiers,
       name,
       legal_name,
       location,
       logo,
+      area_served,
     })
   }
 }

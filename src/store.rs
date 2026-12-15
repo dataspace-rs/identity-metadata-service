@@ -19,7 +19,7 @@ use oxigraph::store::{Store, Transaction};
 use url::Url;
 use uuid::Uuid;
 
-use identity_metadata_commons::{PartyId, TrustedIssuer, ValidationMethod};
+use identity_metadata_commons::{GeoShape, PartyId, TrustedIssuer, ValidationMethod, rust_iso3166};
 
 use crate::error::{AppError, AppResult};
 use crate::model::{
@@ -56,12 +56,15 @@ mod vocab {
         ORGANIZATION = "Organization",
         PLACE = "Place",
         POSTAL_ADDRESS = "PostalAddress",
+        GEO_SHAPE = "GeoShape",
         NAME = "name",
         LEGAL_NAME = "legalName",
         IDENTIFIER = "identifier",
         LOGO = "logo",
         LOCATION = "location",
         ADDRESS = "address",
+        AREA_SERVED = "areaServed",
+        ADDRESS_COUNTRY = "addressCountry",
     );
     pub const NS: &str = "http://schema.org/";
   }
@@ -177,7 +180,7 @@ impl Repository {
 
   // ---- organizations ----
 
-  /// Registers a new organization; its `identifier` must not be used by another one.
+  /// Registers a new organization; none of its identifiers may be used by another one.
   pub fn create_organization(&self, id: Uuid, org: &Organization) -> AppResult<String> {
     let node = self.organization_node(id)?;
     self.write(|t| {
@@ -186,7 +189,7 @@ impl Repository {
           "organization `{id}` already exists"
         )));
       }
-      check_identifier_available(t, &org.identifier, node.as_ref())?;
+      check_identifiers_available(t, &org.identifiers, node.as_ref())?;
       t.insert(QuadRef::new(
         &node,
         rdf::TYPE,
@@ -200,11 +203,11 @@ impl Repository {
     Ok(node.into_string())
   }
 
-  /// Replaces the identity metadata of an organization; its `identifier` may change, but must
-  /// not be used by another organization.
+  /// Replaces the identity metadata of an organization; its identifiers may change, but none
+  /// may be used by another organization.
   pub fn update_organization(&self, id: Uuid, org: &Organization) -> AppResult<String> {
     self.write_registered(id, |t, node| {
-      check_identifier_available(t, &org.identifier, node.as_ref())?;
+      check_identifiers_available(t, &org.identifiers, node.as_ref())?;
       t.clear_graph(node)?;
       t.extend(&organization_quads(node, org));
       Ok(node.as_str().to_owned())
@@ -386,25 +389,28 @@ fn not_found(id: Uuid) -> AppError {
   AppError::NotFound(format!("organization `{id}` not found"))
 }
 
-/// Fails with a conflict when another registered organization than `owner` has `identifier`.
-fn check_identifier_available(
+/// Fails with a conflict when another registered organization than `owner` has one of
+/// `identifiers`.
+fn check_identifiers_available(
   t: &Transaction<'_>,
-  identifier: &PartyId,
+  identifiers: &[PartyId],
   owner: NamedNodeRef<'_>,
 ) -> AppResult<()> {
-  let value = Term::from(Literal::from(identifier.to_string()));
-  for quad in t.quads_for_pattern(None, Some(schema::IDENTIFIER), Some(value.as_ref()), None) {
-    let quad = quad?;
-    // The identifier of an organization is a triple of its own graph about itself.
-    let (NamedOrBlankNode::NamedNode(subject), GraphName::NamedNode(graph)) =
-      (&quad.subject, &quad.graph_name)
-    else {
-      continue;
-    };
-    if subject == graph && subject.as_ref() != owner && is_registered(t, subject.as_ref())? {
-      return Err(AppError::Conflict(format!(
-        "identifier `{identifier}` is already used by organization <{subject}>"
-      )));
+  for identifier in identifiers {
+    let value = Term::from(Literal::from(identifier.to_string()));
+    for quad in t.quads_for_pattern(None, Some(schema::IDENTIFIER), Some(value.as_ref()), None) {
+      let quad = quad?;
+      // The identifiers of an organization are triples of its own graph about itself.
+      let (NamedOrBlankNode::NamedNode(subject), GraphName::NamedNode(graph)) =
+        (&quad.subject, &quad.graph_name)
+      else {
+        continue;
+      };
+      if subject == graph && subject.as_ref() != owner && is_registered(t, subject.as_ref())? {
+        return Err(AppError::Conflict(format!(
+          "identifier `{identifier}` is already used by organization <{subject}>"
+        )));
+      }
     }
   }
   Ok(())
@@ -481,7 +487,9 @@ fn organization_quads(node: &NamedNode, org: &Organization) -> Vec<Quad> {
   let child = |fragment: &str| NamedNode::new_unchecked(format!("{}#{fragment}", node.as_str()));
 
   add(node, rdf::TYPE, schema::ORGANIZATION.into());
-  add(node, schema::IDENTIFIER, text(&org.identifier.to_string()));
+  for identifier in &org.identifiers {
+    add(node, schema::IDENTIFIER, text(&identifier.to_string()));
+  }
   add(node, schema::NAME, text(&org.name));
   if let Some(legal_name) = &org.legal_name {
     add(node, schema::LEGAL_NAME, text(legal_name));
@@ -532,6 +540,14 @@ fn organization_quads(node: &NamedNode, org: &Organization) -> Vec<Quad> {
       }
     }
   }
+
+  for area in &org.area_served {
+    let country = area.address_country.alpha2;
+    let shape = child(&format!("areaServed-{country}"));
+    add(node, schema::AREA_SERVED, shape.clone().into());
+    add(&shape, rdf::TYPE, schema::GEO_SHAPE.into());
+    add(&shape, schema::ADDRESS_COUNTRY, text(country));
+  }
   quads
 }
 
@@ -571,6 +587,7 @@ impl Graph {
     if !self.has_type(iri, schema::ORGANIZATION) {
       return None;
     }
+
     let location = match self.objects(iri, schema::LOCATION).next() {
       None => None,
       Some(TermRef::Literal(l)) => Some(Location::Text(l.value().to_owned())),
@@ -592,8 +609,31 @@ impl Graph {
       Some(TermRef::NamedNode(n)) => Some(Location::PostalAddress(self.postal_address(n.as_str()))),
       Some(_) => return None,
     };
+
+    // RDF properties are unordered: identifiers and areas are read in a stable order.
+    let mut identifiers = self
+      .objects(iri, schema::IDENTIFIER)
+      .map(|term| match term {
+        TermRef::Literal(l) => l.value().parse::<PartyId>().ok(),
+        _ => None,
+      })
+      .collect::<Option<Vec<_>>>()?;
+    identifiers.sort_by_cached_key(PartyId::to_string);
+
+    let mut area_served = self
+      .objects(iri, schema::AREA_SERVED)
+      .map(|term| match term {
+        TermRef::NamedNode(n) if self.has_type(n.as_str(), schema::GEO_SHAPE) => {
+          let code = self.literal(n.as_str(), schema::ADDRESS_COUNTRY)?;
+          rust_iso3166::from_alpha2(&code).map(GeoShape::country)
+        }
+        _ => None,
+      })
+      .collect::<Option<Vec<_>>>()?;
+    area_served.sort_by_key(|area| area.address_country.alpha2);
+
     Some(Organization {
-      identifier: self.literal(iri, schema::IDENTIFIER)?.parse().ok()?,
+      identifiers,
       name: self.literal(iri, schema::NAME)?,
       legal_name: self.literal(iri, schema::LEGAL_NAME),
       location,
@@ -601,6 +641,7 @@ impl Graph {
         TermRef::NamedNode(n) => Url::parse(n.as_str()).ok(),
         _ => None,
       }),
+      area_served,
     })
   }
 

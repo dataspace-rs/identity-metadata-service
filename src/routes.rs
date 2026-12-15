@@ -195,7 +195,7 @@ pub(crate) async fn create_organization(
   let repository = state.repository().clone();
   let saved = org.clone();
   let iri = blocking(move || repository.create_organization(id, &saved)).await?;
-  tracing::info!(%id, identifier = %org.identifier, by = identity.name(), "organization created");
+  tracing::info!(%id, by = identity.name(), "organization created");
 
   let location =
     HeaderValue::try_from(iri.as_str()).map_err(|e| AppError::Internal(e.to_string()))?;
@@ -430,6 +430,6 @@ pub(crate) async fn update_organization(
   let repository = state.repository().clone();
   let saved = org.clone();
   let iri = blocking(move || repository.update_organization(id, &saved)).await?;
-  tracing::info!(%id, identifier = %org.identifier, by = identity.name(), "organization updated");
+  tracing::info!(%id, by = identity.name(), "organization updated");
   Ok(JsonLd(org.into_document(iri)))
 }
